@@ -15,7 +15,7 @@ Tech stack
 Bot
 
 - Name: CODESKYTZ-MD
-- Icon: ![Bot Icon](https://i.ibb.co/5gTmkqfJ/www-codeskytz-site.png)
+
 
 
 Quick
