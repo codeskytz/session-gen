@@ -1,0 +1,103 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>CODESKYTZ-MD — Session Generator</title>
+    <style>
+      :root{--bg:#00CEC8;--accent:#006400;--text:#ffffff}
+      body{margin:0;font-family:Inter,system-ui,Arial;background:var(--bg);color:var(--text);display:flex;align-items:center;justify-content:center;height:100vh}
+      .card{background:rgba(255,255,255,0.06);padding:28px;border-radius:12px;max-width:820px;width:100%;box-shadow:0 6px 24px rgba(0,0,0,0.12)}
+      h1{margin:0 0 8px 0;font-size:28px}
+      p.lead{opacity:0.95}
+      .row{display:flex;gap:16px;margin-top:18px}
+      button{background:var(--accent);color:#fff;border:0;padding:12px 18px;border-radius:8px;cursor:pointer}
+      button.secondary{background:transparent;border:2px solid rgba(255,255,255,0.12)}
+      .qr{margin-top:18px;background:#fff;padding:10px;border-radius:8px;color:#000;max-width:420px}
+      .status{margin-top:12px;padding:10px;border-radius:8px;background:rgba(0,0,0,0.08);color:#fff}
+      label{display:block;margin-top:12px}
+      input{padding:10px;border-radius:6px;border:none;width:100%;box-sizing:border-box}
+      footer{margin-top:14px;font-size:13px;opacity:0.95}
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>CODESKYTZ-MD</h1>
+      <p class="lead">Generate WhatsApp Web sessions (Baileys Socket). Get a base64 session token delivered to the authenticated account. No database required.</p>
+
+      <div>
+        <strong>About</strong>
+        <p>Project by CODESKYTZ. Use responsibly. This tool will generate WhatsApp auth tokens and message them to the authenticated account, then reset itself for reuse.</p>
+      </div>
+
+      <div class="row">
+        <button id="start-qr">Start QR Session</button>
+        <button id="start-pair" class="secondary">Start Pairing Session</button>
+      </div>
+
+      <div id="pair-form" style="display:none;margin-top:12px">
+        <label>Phone number (E.164 without +):</label>
+        <input id="phone" placeholder="2557XXXXXXXX" />
+        <div style="margin-top:8px"><button id="pair-submit">Request Pairing Code</button></div>
+      </div>
+
+      <div class="qr" id="qrbox" style="display:none"></div>
+      <div class="status" id="status">Status: Idle</div>
+
+      <footer>Open at <strong>http://localhost:3000</strong></footer>
+    </div>
+
+    <script>
+      const startQr = document.getElementById('start-qr')
+      const startPair = document.getElementById('start-pair')
+      const qrbox = document.getElementById('qrbox')
+      const status = document.getElementById('status')
+      const pairForm = document.getElementById('pair-form')
+      const pairSubmit = document.getElementById('pair-submit')
+      const phoneInput = document.getElementById('phone')
+
+      function setStatus(s) { status.textContent = 'Status: ' + s }
+
+      startQr.addEventListener('click', async () => {
+        setStatus('Starting QR Flow...')
+        qrbox.style.display = 'block'
+        qrbox.textContent = 'Waiting for QR...'
+
+        const resp = await fetch('/qr', { method: 'POST' })
+        const data = await resp.json()
+        if (data.qr) {
+          qrbox.innerHTML = `<img src="${data.qr}" style="max-width:320px;display:block;margin:0 auto"/>` 
+          setStatus('QR Received — Scan with WhatsApp')
+          const evt = new EventSource('/events/' + data.sessionId)
+          evt.addEventListener('status', (e) => { const d = JSON.parse(e.data); setStatus(d.status) })
+          evt.addEventListener('qr', (e) => { const d = JSON.parse(e.data); qrbox.innerHTML = `<img src="${d.qr}" style="max-width:320px;display:block;margin:0 auto"/>` })
+          evt.addEventListener('finished', (e) => { setStatus('Finished'); evt.close() })
+        } else {
+          qrbox.textContent = 'Failed to get QR'
+          setStatus('Error')
+        }
+      })
+
+      startPair.addEventListener('click', () => { pairForm.style.display = pairForm.style.display === 'none' ? 'block' : 'none' })
+
+      pairSubmit.addEventListener('click', async () => {
+        const phone = phoneInput.value.trim()
+        if (!phone) return alert('enter phone in E.164 without +')
+        setStatus('Requesting pairing code...')
+        const resp = await fetch('/pair', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ phoneNumber: phone }) })
+        const data = await resp.json()
+        if (data.pairingCode) {
+          qrbox.style.display='block'
+          qrbox.innerHTML = `<pre style="white-space:pre-wrap">Pairing Code: ${data.pairingCode}</pre>`
+          setStatus('Pairing Code Sent — Wait for device to accept')
+          const evt = new EventSource('/events/' + data.sessionId)
+          evt.addEventListener('status', (e) => { const d = JSON.parse(e.data); setStatus(d.status) })
+          evt.addEventListener('pair', (e) => { const d = JSON.parse(e.data); qrbox.innerHTML = `<pre>${d.pairingCode}</pre>` })
+          evt.addEventListener('finished', (e) => { setStatus('Finished'); evt.close() })
+        } else {
+          setStatus('Failed to request pairing code')
+        }
+      })
+    </script>
+  </body>
+</html>
