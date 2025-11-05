@@ -67,7 +67,15 @@ function clearSession(sessionId) {
   if (!s) return
   if (s._idleTimer) clearTimeout(s._idleTimer)
   try { if (s.socket) s.socket.ws && s.socket.ws.close() } catch(e){}
-  try { if (s.socket) s.socket.logout && s.socket.logout() } catch(e){}
+  // call logout safely — logout() returns a promise so attaching a catch avoids unhandled rejections
+  try {
+    if (s.socket && s.socket.logout) {
+      const maybePromise = s.socket.logout()
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.catch(() => {})
+      }
+    }
+  } catch(e) {}
   if (s.authDir) cleanupDir(s.authDir).catch(()=>{})
   if (s.phone) {
     const mapped = activeByPhone.get(s.phone)
