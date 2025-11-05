@@ -84,6 +84,42 @@ function clearSession(sessionId) {
   sessions.delete(sessionId)
 }
 
+// Helper to finalize a session: wait briefly for creds to be persisted then logout and cleanup
+async function finalizeSession(sessionId, reason = 'done') {
+  let s = sessions.get(sessionId)
+  if (!s) return
+
+  // wait up to 3s for creds to be updated and saved (helps avoid race where we close before keys are stored)
+  const start = Date.now()
+  const maxWait = 3000
+  while (!s.credsSaved && Date.now() - start < maxWait) {
+    await new Promise(r => setTimeout(r, 200))
+    s = sessions.get(sessionId)
+    if (!s) return
+  }
+
+  // attempt graceful logout with catches
+  try {
+    if (s.socket && s.socket.logout) {
+      await s.socket.logout().catch(() => {})
+    }
+  } catch (e) {}
+
+  try { if (s.socket && s.socket.ws) s.socket.ws.close() } catch(e){}
+  if (s.authDir) await cleanupDir(s.authDir).catch(()=>{})
+  if (s.sse) {
+    try { sendSSE(s.sse, 'finished', { status: reason }) } catch(e){}
+    try { s.sse.end() } catch(e){}
+  }
+
+  if (s.phone) {
+    const mapped = activeByPhone.get(s.phone)
+    if (mapped === sessionId) activeByPhone.delete(s.phone)
+  }
+
+  sessions.delete(sessionId)
+}
+
 function attachSSEToSession(id, res) {
   const sess = sessions.get(id) || {}
   sess.sse = res
@@ -164,7 +200,11 @@ app.post('/qr', async (req, res) => {
       // emulate desktop for more history if needed
     })
 
-    socket.ev.on('creds.update', saveCreds)
+    socket.ev.on('creds.update', async (creds) => {
+      await saveCreds(creds)
+      const sess = sessions.get(sessionId)
+      if (sess) sess.credsSaved = true
+    })
 
     // register session for idle cleanup and SSE linking
     sessions.set(sessionId, { authDir, socket })
@@ -220,15 +260,7 @@ app.post('/qr', async (req, res) => {
         }
 
         // cleanup: close socket and delete auth dir
-        try { await socket.logout() } catch (e) {}
-        try { socket.ws.close() } catch (e) {}
-        await cleanupDir(authDir)
-        if (sess && sess.sse) {
-          sendSSE(sess.sse, 'finished', { status: 'done' })
-          try { sess.sse.end() } catch(e){}
-        }
-        // clear session record
-        sessions.delete(sessionId)
+        await finalizeSession(sessionId, 'done')
       }
 
       if (connection === 'close') {
@@ -278,7 +310,11 @@ app.post('/pair', async (req, res) => {
     const { state, saveCreds } = await useMultiFileAuthState(authDir)
 
     socket = makeWASocket({ auth: state, printQRInTerminal: false })
-    socket.ev.on('creds.update', saveCreds)
+    socket.ev.on('creds.update', async (creds) => {
+      await saveCreds(creds)
+      const sess = sessions.get(sessionId)
+      if (sess) sess.credsSaved = true
+    })
 
     // register session for idle cleanup and map phone -> session
     sessions.set(sessionId, { authDir, socket, phone: phoneNumber })
@@ -346,13 +382,7 @@ app.post('/pair', async (req, res) => {
           if (sess && sess.sse) sendSSE(sess.sse, 'status', { status: 'token_failed', error: e?.message })
         }
 
-        try { await socket.logout() } catch (e) {}
-        try { socket.ws.close() } catch (e) {}
-        await cleanupDir(authDir)
-        if (sess && sess.sse) {
-          sendSSE(sess.sse, 'finished', { status: 'done' })
-          try { sess.sse.end() } catch(e){}
-        }
+        await finalizeSession(sessionId, 'done')
         // clear mappings
         sessions.delete(sessionId)
         if (activeByPhone.get(phoneNumber) === sessionId) activeByPhone.delete(phoneNumber)
